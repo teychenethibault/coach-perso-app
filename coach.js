@@ -84,23 +84,36 @@ async function ouvrirChat() {
       envoyer.disabled = true;
       const texte = attente.querySelector(".attente-texte");
       try {
+        const aRepondu = async () => {
+          const conv = await charger(FICHIER_CONVERSATION, { frais: true });
+          return ((conv && conv.messages) || []).some((m) => m.role === "coach" && m.en_reponse_a === id);
+        };
+        const lancerCoach = () => executerTache(WORKFLOW_CHAT, { message_id: id }, (etape) => { texte.textContent = etape; }, {
+          pas: 2000, termine: aRepondu,
+        });
         if (lancer) {
-          await executerTache(WORKFLOW_CHAT, { message_id: id }, (etape) => { texte.textContent = etape; }, {
-            pas: 2000,
-            termine: async () => {
-              const conv = await charger(FICHIER_CONVERSATION, { frais: true });
-              return ((conv && conv.messages) || []).some((m) => m.role === "coach" && m.en_reponse_a === id);
-            },
-          });
+          await lancerCoach();
         } else {
-          // message envoye lors d'une ouverture precedente : on guette la reponse
+          // message envoye lors d'une ouverture precedente : on guette la reponse pendant 2 minutes
           texte.textContent = "Le coach est en train de te répondre…";
-          for (let i = 0; i < 120; i++) {
+          for (let i = 0; i < 24; i++) {
             await recharger();
             if (!enAttente()) break;
             await new Promise((ok) => setTimeout(ok, 5000));
           }
+          // toujours rien : le coach n'a pas recu le message, on le relance une fois
+          if (enAttente()) {
+            texte.textContent = "Je relance le coach…";
+            await lancerCoach();
+          }
         }
+        // la tache est finie : la reponse doit etre dans la conversation (quelques secondes de marge)
+        let recue = false;
+        for (let i = 0; i < 5 && !recue; i++) {
+          recue = await aRepondu().catch(() => false);
+          if (!recue) await new Promise((ok) => setTimeout(ok, 3000));
+        }
+        if (!recue) throw new Error("sans-reponse");
         await recharger();
         // le coach a pu modifier le plan, l'objectif ou la seance du jour
         cache.clear();
@@ -108,7 +121,8 @@ async function ouvrirChat() {
         afficher(routeActuelle());
       } catch (e) {
         noterAttente(null);
-        messages.push({ id: `err-${id}`, role: "coach", erreur: true, texte: messageErreur(e) });
+        messages.push({ id: `err-${id}`, role: "coach", erreur: true,
+          texte: e.message === "sans-reponse" ? "Ton message ne m'est pas parvenu. Renvoie-le, s'il te plaît." : messageErreur(e) });
         rendre();
       } finally {
         attente.hidden = true;
